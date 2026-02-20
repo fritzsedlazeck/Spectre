@@ -9,6 +9,7 @@ Source:
 Licence:
     GPL-3.0 license
 """
+from collections import defaultdict
 
 import numpy as np
 
@@ -35,7 +36,7 @@ class UniDip:
             url:    http://www.kdd.org/kdd2016/subtopic/view/skinny-dip-clustering-in-a-sea-of-noise
     """
     def __init__(self, dat, is_hist=False, alpha=0.05, ntrials=100, mrg_dst=1, debug=False):
-        self.dat = np.msort(np.array(dat)) if not is_hist else np.array(dat)
+        self.dat = sorted(list(dat)) if not is_hist else list(dat)
         self.is_hist = is_hist
         self.alpha = alpha
         self.ntrials = ntrials
@@ -48,7 +49,7 @@ class UniDip:
             RETURNS:
             list of tuples: each tuple containing the start and end indecies on the x axis.
         """
-        modidxs = self._unidip(0, len(self.dat), True, self.debug)
+        modidxs = self._unidip(0, len(self.dat), self.debug)
         return self.merge_intervals(modidxs)
 
     def merge_intervals(self, idxs):
@@ -95,15 +96,13 @@ class UniDip:
                 plt.axvline(dat[i[1]], color="black")
         plt.show()
 
-    def _unidip(self, start, end, is_model, debug):
+    def _unidip(self, start, end, debug):
         """ Perform unidip algorithm on 1d array
 
             INPUT:
                 start:    0, idx of first point in current slice
                 end:      len(data), idx of last number in
                           current slice
-                is_model: True, always starts as true
-                ntrials:  100, number of trials in diptest
                 debug:    False, determines whether to plot the
                           data at each recursion level
 
@@ -111,51 +110,105 @@ class UniDip:
                 list of tuples: each tuple containing the start and
                                 end indicies on the x axis.
         """
-        dat = self.dat[start:end]
-        interval_idxs = list()
+        stack = []
+        results_cache = defaultdict(list)
 
-        _, pval, modidx = diptst(dat, self.is_hist, self.ntrials)
+        stack.append({
+            'start': start,
+            'end': end,
+            'is_modal': True,
+            'parents': [],
+            'context': {}
+        })
 
-        if debug: # if plotting -> show intervals
-            self.plot((start, end), [(start+modidx[0], start+modidx[1])])
+        parent_key = (start, end, True)
 
-        # not enough data to count it as significant
-        if pval is None:
-            return []
-        # is unimodal, return interval
-        elif pval > self.alpha:
-            if is_model:
-                interval_idxs.append((start, end-1))
-            else:
-                wideidx = self._get_full_interval((start, end))
-                interval_idxs.append((start+wideidx[0], start+wideidx[1]))
-            return interval_idxs
+        while stack:
+            task = stack.pop()
 
-        # recurse into model interval
-        rmidx = self._unidip(start+modidx[0], start+modidx[1], True, debug)
+            start = task['start']
+            end = task['end']
+            is_modal = task['is_modal']
+            context = task['context']
+            parents = task['parents']
 
-        # add returned intervals to our collection
-        interval_idxs += rmidx
-        # undo offset to get correct indices to data in recursion layer
-        subd = list(map(lambda t: (t[0]-start, t[1]-(start-1)), interval_idxs))
-        # upper and lower bounds
-        l_idx = min(subd + [modidx], key=lambda y: y[1])
-        h_idx = max(subd + [modidx])
 
-        # recurse low
-        pval = diptst(dat[:l_idx[1]], self.is_hist, self.ntrials)[1]
-        if not pval is None and pval < self.alpha:
-            rlidx = self._unidip(start, start+l_idx[0], False, debug)
-            interval_idxs += rlidx
+            # Adjust start and end if required
+            if d := context.get('adj_direction'):
+                adj_key = (start+context['modidx'][0], start+context['modidx'][1], True)
+                adj_idx = [((r[0]-start), (r[1]-(start-1))) for r in results_cache[adj_key]] + [context['modidx']]
+                end_adj = min(adj_idx, key=lambda x: x[1])
+                start_adj = max(adj_idx, key=lambda x: x[0])
+                if d == 'left':
+                    pval = diptst(self.dat[start:end][:end_adj[1]], self.is_hist, self.ntrials)[1]
+                    start = start
+                    end = start+end_adj[0]
+                    if pval is None or pval >= self.alpha:
+                        continue
+                elif d == 'right':
+                    pval = diptst(self.dat[start:end][start_adj[0]:], self.is_hist, self.ntrials)[1]
+                    start = start+start_adj[1]
+                    end = end
+                    if pval is None or pval >= self.alpha:
+                        continue
 
-        # recurse high
-        pval = diptst(dat[h_idx[0]:], self.is_hist, self.ntrials)[1]
-        if not pval is None and pval < self.alpha:
-            rhidx = self._unidip(start+h_idx[1], end, False, debug)
-            interval_idxs += rhidx
+            key = (start, end, is_modal)
 
-        # return all intervals
-        return interval_idxs
+
+            dat = self.dat[start:end]
+
+            _, pval, modidx = diptst(dat, self.is_hist, self.ntrials)
+
+            if debug:
+                    self.plot((start, end), [(start+modidx[0], start+modidx[1])])
+
+            if pval is None:
+                continue
+
+            # BASE CASE 2: Unimodal (pval > alpha)
+            if pval > self.alpha:
+                if is_modal:
+                    for p in parents+[key]:
+                        results_cache[p].append((start, end-1))
+                else:
+                    wideidx = self._get_full_interval((start, end))
+                    for p in parents+[key]:
+                        results_cache[p].append((start+wideidx[0], start+wideidx[1]))
+                continue
+
+            stack.append({
+                'start': start,
+                'end': end,
+                'is_modal': False,
+                'parents': parents + [key],
+                'context': {
+                    'adj_direction': 'right',
+                    'modidx': modidx
+                }
+            })
+
+            stack.append({
+                'start': start,
+                'end': end,
+                'is_modal': False,
+                'parents': parents + [key],
+                'context': {
+                    'adj_direction': 'left',
+                    'modidx': modidx
+                }
+            })
+
+            stack.append({
+                'start': start+modidx[0],
+                'end': start+modidx[1],
+                'is_modal': True,
+                'parents': parents + [key],
+                'context': {
+                }
+            })
+
+        return results_cache[parent_key]
+
 
     def _get_full_interval(self, mod_int):
         """ Expands discovered intervals
@@ -198,13 +251,11 @@ class UniDip:
                 pivot = np.min(wdat)
                 sdat = wdat-pivot
                 mdat = np.concatenate((-sdat[sdat > 0], sdat))
-                np.sort(mdat)
             else:
                 pivot = np.max(wdat)
                 sdat = wdat-pivot
                 mdat = np.concatenate((sdat, -sdat[sdat < 0]))
-                np.sort(mdat)
-        return mdat
+        return sorted(list(mdat))
 
     def _un_mirror_idxs(self, vals, length, modidxs, left):
         """ wrapper for _un_mirror_idx() """
