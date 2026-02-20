@@ -36,7 +36,7 @@ class UniDip:
             url:    http://www.kdd.org/kdd2016/subtopic/view/skinny-dip-clustering-in-a-sea-of-noise
     """
     def __init__(self, dat, is_hist=False, alpha=0.05, ntrials=100, mrg_dst=1, debug=False):
-        self.dat = np.msort(np.array(dat)) if not is_hist else np.array(dat)
+        self.dat = sorted(list(dat)) if not is_hist else list(dat)
         self.is_hist = is_hist
         self.alpha = alpha
         self.ntrials = ntrials
@@ -125,7 +125,6 @@ class UniDip:
 
         while stack:
             task = stack.pop()
-
 
             start = task['start']
             end = task['end']
@@ -252,13 +251,11 @@ class UniDip:
                 pivot = np.min(wdat)
                 sdat = wdat-pivot
                 mdat = np.concatenate((-sdat[sdat > 0], sdat))
-                np.sort(mdat)
             else:
                 pivot = np.max(wdat)
                 sdat = wdat-pivot
                 mdat = np.concatenate((sdat, -sdat[sdat < 0]))
-                np.sort(mdat)
-        return mdat
+        return sorted(list(mdat))
 
     def _un_mirror_idxs(self, vals, length, modidxs, left):
         """ wrapper for _un_mirror_idx() """

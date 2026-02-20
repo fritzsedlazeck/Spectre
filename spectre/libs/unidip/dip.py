@@ -18,6 +18,7 @@
 """
 
 import collections
+import operator
 import numpy as np
 
 def _gcm_(cdf, idxs):
@@ -44,24 +45,53 @@ def _touch_diffs_(part1, part2, touchpoints):
     diff = np.abs((part2[touchpoints] - part1[touchpoints]))
     return diff.max(), diff
 
+def simulate_pval(data_len, numt=1000, is_hist=False):
+    unifs = np.random.uniform(
+            size=numt * data_len
+        ).reshape(
+            [numt, data_len]
+        )
+    unif_dips = np.apply_along_axis(dip_fn, 1, unifs, is_hist, True)
+    return unif_dips
+
+_UNIFORM_DIPS_CACHE = {}
+
 def diptst(dat, is_hist=False, numt=1000):
     """ diptest with pval """
     # sample dip
+    if not is_hist:
+        # Ensure non-histogram data is sorted
+        dat = sorted(dat)
     d, (_, idxs, left, _, right, _) = dip_fn(dat, is_hist)
 
+    data_size = idxs.shape[0]
+
     # simulate from null uniform
-    unifs = np.random.uniform(size=numt * idxs.shape[0])\
-                     .reshape([numt, idxs.shape[0]])
-    unif_dips = np.apply_along_axis(dip_fn, 1, unifs, is_hist, True)
+    cache_key = (data_size, numt, is_hist)
+
+    if cache_key in _UNIFORM_DIPS_CACHE:
+        # Cache hit!
+        unif_dips = _UNIFORM_DIPS_CACHE[cache_key]
+    else:
+        unif_dips = simulate_pval(data_size, numt, is_hist)
+        _UNIFORM_DIPS_CACHE[cache_key] = unif_dips
 
     # count dips greater or equal to d, add 1/1 to prevent a pvalue of 0
-    pval = None \
-      if unif_dips.sum() == 0 else \
-        (np.less(d, unif_dips).sum() + 1) / (float(numt) + 1)
+    pval = (
+        None if unif_dips.sum() == 0
+        else (np.less(d, unif_dips).sum() + 1) / (float(numt) + 1)
+    )
 
-    return (d, pval, # dip, pvalue
-            (len(left)-1, len(idxs)-len(right)) # indices
-           )
+    left_idx = len(left)-1
+    right_idx = len(idxs)-len(right)
+    if not is_hist:
+        left_idx = dat.index(idxs[left_idx])
+        right_idx = len(dat) - operator.indexOf(reversed(dat), idxs[right_idx]) - 1
+
+    return (
+        d, pval, # dip, pvalue
+        (left_idx, right_idx)  # indices
+    )
 
 def dip_fn(dat, is_hist=False, just_dip=False):
     """
