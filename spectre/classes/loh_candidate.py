@@ -5,7 +5,7 @@ from spectre.classes.cnv_candidate import CNVCandidate
 
 
 class LoHCandidate(CNVCandidate):
-    def __init__(self, sample_origin=""):
+    def __init__(self, sample_origin: str = "", cancer_flag: bool = False):
         # from CNVCandidate
         CNVCandidate.__init__(self, sample_origin)
         # update
@@ -21,12 +21,14 @@ class LoHCandidate(CNVCandidate):
         self.gt_alt_prop = 0
         self.gt_alt_count = 0
         self.gt_all_count = 0
+        self.loh_cand_snp = 0
         # filtering
         self.loh_pass = False
         # stats
-        self.af = np.nan
+        self.af = 0.0
+        self.cancer_flag = cancer_flag
 
-    def start_candidate_list(self, chromosome, pos, snv_depth, snv_af, snv_qual):
+    def start_candidate_list(self, chromosome: str, pos: int, snv_depth: float, snv_af: float, snv_qual: float):
         self.chromosome = chromosome
         self.pos =[pos]
         self.start = pos
@@ -77,8 +79,29 @@ class LoHCandidate(CNVCandidate):
         # copy number_snvs
         self.set_copy_number(cn_neutral, ploidy)
         # set gt_alt_prop and getting a bool for updating the
+        if self.cancer_flag:
+            self.set_af_merge(combine_list, snv_vcf_handler, snv_qual_filter)
         self.set_gt_alt_prop(snv_vcf_handler, snv_qual_filter)
         #self.set_gt_alt_prop2(snv_vcf_handler, snv_qual_filter, combine_list)
+
+    def set_af_merge(self, combine_list, snv_vcf_handler, snv_qual_filter):
+        # compute af of the region
+        af_2merge = 0.0
+        site_count = 0
+        for idx in range(0, len(combine_list)-1):
+            # we need the VAF of the region between each candidate (=)
+            #  |---LOH cand 1-----|=======|---LOH cand 2------
+            start = combine_list[idx].end + 1
+            end = combine_list[idx+1].start - 1
+            contig = self.chromosome
+            region_merge = f'{contig}:{start}-{end}'
+            for snv_record in snv_vcf_handler.fetch(region=region_merge):
+                [snv_tumor, _] = snv_record.samples.values()
+                if (snv_record.qual if snv_record.qual is not None else 0) > snv_qual_filter and \
+                    snv_tumor["GT"] != (0,0) and type(snv_tumor["AF"]) != tuple:
+                    site_count += 1
+                    af_2merge += snv_tumor["AF"]
+        self.af = (sum(self.aflist)+af_2merge)/(len(self.aflist)+site_count)
 
     def set_gt_alt_prop(self, vcf_handler, qsnv):
         # compute gt_alt_prop
@@ -150,13 +173,13 @@ class LoHCandidate(CNVCandidate):
 
 
 class MergeCNVLoH(object):
-    def __init__(self, chr_list, loh, cnv):
+    def __init__(self, chr_list: list, loh: dict[str, list], cnv: dict[str, list], debug: bool = False):
         self.chr_list = chr_list
         self.loh = loh
         self.cnv = cnv
         self.merged_candidates = {}
         self.error = False
-        self.logger = logger.setup_log(__name__, True)
+        self.logger = logger.setup_log(__name__, debug)
         # autorun
         self.merge_candidates()
 
@@ -179,14 +202,17 @@ class MergeCNVLoH(object):
                 self.logger.info(f'MERGE: loh candidates chromosome {each_chr}')
                 loh_index = 0
                 cnv_index = 0
-                failsafe = len(self.loh[each_chr]) + len(self.cnv[each_chr]) + 1
+                len_loh_this_chr = len(self.loh[each_chr]) if each_chr in self.loh else 0
+                len_cnv_this_chr = len(self.cnv[each_chr]) if each_chr in self.cnv else 0
+                failsafe = len_loh_this_chr + len_cnv_this_chr + 1
                 # no candidates in either
-                if len(self.loh[each_chr]) == 0 and len(self.cnv[each_chr]) == 0:
+                if len_loh_this_chr == 0 and len_cnv_this_chr == 0:
                     self.logger.debug(f'no candidates for chromosome {each_chr}')
                     pass
                 # no candidates in loh
-                elif len(self.loh[each_chr]) == 0:
-                    self.logger.debug(f'no LOH candidates for chromosome {each_chr} => CNV {len(self.cnv[each_chr])}')
+                elif len_loh_this_chr == 0:
+                    self.logger.debug(f'no LOH candidates for chromosome {each_chr} => ' +
+                                      f'CNV {len(self.cnv[each_chr])}')
                     while cnv_index < len(self.cnv[each_chr]):
                         this_cnv = self.cnv[each_chr][cnv_index]
                         self.merged_candidates[each_chr].append(this_cnv)
@@ -195,8 +221,9 @@ class MergeCNVLoH(object):
                         if failsafe < 0:
                             assert()
                 # no candidates in cnv
-                elif len(self.cnv[each_chr]) == 0:
-                    self.logger.debug(f'no CNV candidates for chromosome {each_chr} => LOH {len(self.loh[each_chr])}')
+                elif len_cnv_this_chr == 0:
+                    self.logger.debug(f'no CNV candidates for chromosome {each_chr} => ' +
+                                      f'LOH {len(self.loh[each_chr])}')
                     # ID creator for LoH
                     while loh_index < len(self.loh[each_chr]):
                         this_loh = self.loh[each_chr][loh_index]

@@ -26,7 +26,7 @@ class BedOutput(object):
             for each_candidate in sort_list:
                 result_list = [each_candidate.chromosome, str(each_candidate.start), str(each_candidate.end),
                                each_candidate.type, str(each_candidate.size),
-                               str(round(each_candidate.median_cov_norm, 2))]
+                               str(round(each_candidate.median_cov_norm, 2)),each_candidate.id]
                 bed_line = "\t".join(result_list)
                 file_handler.write(f'{bed_line}\n')
         file_handler.close()
@@ -67,12 +67,15 @@ class VCFLine(object):
 
 
 class VCFOutput(object):
-    def __init__(self, output_file, genome_info, sv_support: bool = False):
+    def __init__(self, output_file, genome_info, sv_support: bool = False, spectre_version: str = "",
+                 spectre_command: str = ""):
         self.supp_vec = {}
         self.output_vcf = output_file
         self.population_sample_ids = []
         self.genome_info = genome_info
         self.sv_support = sv_support
+        self.spectre_version = ""
+        self.spectre_command = ""
         # example {'chromosomes': ['chr6'], 'chr_lengths': {'chr6': 170805979}}
 
     @staticmethod
@@ -99,14 +102,19 @@ class VCFOutput(object):
                       '##ALT=<ID=DUP,Description="Duplications">',
                       '##ALT=<ID=LOH,Description="Loss of Heterozygosity,">',
                       '##FILTER=<ID=UNRESOLVED,Description="An insertion that is longer than the '
-                      'read and thus we cannot predict the full size.">'
+                      'read and thus we cannot predict the full size.">',
+                      '##FILTER=<ID=LOW_SNV,Description="Low Number of SNVs in the CNV region (<10 SNVs).">',
+                      '##FILTER=<ID=BAF_FAIL,Description="B-Allele Frequency did not agree with the expected allele frequency according to the copy number of the CNV">',
+                      '##FILTER=<ID=PASS,Description="Passed all filters">',
                       ]
         # Add Info section
         vcf_header += ['##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the structural variant">',
                        '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Length of the SV">',
                        '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of copy number variant">',
                        '##INFO=<ID=CN,Number=1,Type=Integer,Description="Estimated copy number status">',
-                       '##INFO=<ID=SVSUPPORT,Number=1,Type=String,Description="Indicator if a SV support was found in a provided SNFJ file">'
+                       '##INFO=<ID=SVSUPPORT,Number=1,Type=String,Description="Indicator if a SV support was found in a provided SNFJ file">',
+                       '##INFO=<ID=SVSUPPORT_START,Number=1,Type=String,Description="Indicates if a SV support was found between -/+5*binsize of the CNV start position (SVTYPE|ID|DISTANCE). (Default: .)">',
+                       '##INFO=<ID=SVSUPPORT_END,Number=1,Type=String,Description="Indicates if a SV support was found between -/+5*binsize of the CNV end position (SVTYPE|ID|DISTANCE). (Default: .)">',
                        ]
         if population_mode:
             vcf_header += [
@@ -128,8 +136,14 @@ class VCFOutput(object):
                 s = f"##Spectre_population_samples={','.join(self.population_sample_ids)}"
             else:
                 s = f"##Spectre_sample={','.join(self.population_sample_ids)}"
-
+        # Add command header
             vcf_header.append(s)
+        # Add Spectre version
+        if self.spectre_version != "":
+            vcf_header.append(f"##Spectre_version={self.spectre_version}")
+        # Add Spectre command
+        if self.spectre_command != "":
+            vcf_header.append(f"##Spectre_command={self.spectre_command}")
         return "\n".join(vcf_header)
 
     @staticmethod
@@ -153,16 +167,19 @@ class VCFOutput(object):
                 vcf_line.POS = each_candidate.start
                 vcf_line.ID = each_candidate.id
                 vcf_line.ALT = self.set_svtype(each_candidate.type)
-                vcf_line.FILTER = each_candidate.filter
+                vcf_line.FILTER = "PASS" if len(list(each_candidate.filter)) < 1 else ",".join(list(each_candidate.filter))
                 vcf_line.QUAL = str(each_candidate.quality)
                 vcf_line.INFO = f"END={each_candidate.end};SVLEN={each_candidate.size};SVTYPE={each_candidate.type};" \
                                 f"CN={each_candidate.cn_status};"
                 if self.sv_support:
                     vcf_line.INFO += f"SVSUPPORT={'TRUE' if each_candidate.sv_support else 'FALSE'};"
+                    vcf_line.INFO += f"SVSUPPORT_START={each_candidate.closest_start_breakpoint};"
+                    vcf_line.INFO += f"SVSUPPORT_END={each_candidate.closest_end_breakpoint};"
+
 
                 # checking if any other CNV through merging supported the given CNV
                 vcf_line.supp_vec = self.supp_vec.copy()
-                if not each_candidate.support_cnv_calls:
+                if not each_candidate.support_cnv_calls: # If support_cnv_calls is empty
                     vcf_line.format_data = [each_candidate.gt, f'{round(each_candidate.het_score, 2)}',
                                             f"{int(each_candidate.statistics['z-score']['sample_score'])}",
                                             f'{round(each_candidate.median_raw_cov, 2)}']
@@ -199,7 +216,12 @@ class VCFOutput(object):
                             vcf_line.sample_format_data[sample_key] = [gt, "0.0", score, round(cd, 2), ",".join(ids)]
                             vcf_line.supp_vec[sample_key] = 1
                         else:
-                            vcf_line.sample_format_data[sample_key] = ["./.", "0.0", 0, 0.0, "NULL"]
+                            vcf_line.sample_format_data[sample_key] = ["0/0", "0.0", 0, 0.0, "NULL"]
+                    # Add support marker for itself
+                    vcf_line.supp_vec[each_candidate.sample_origin] = 1
+                    vcf_line.sample_format_data[each_candidate.sample_origin] = [
+                        each_candidate.gt, "0.0", f'{round(each_candidate.het_score, 2)}',
+                        f"{int(each_candidate.statistics['z-score']['sample_score'])}", each_candidate.id]
                     # add support vector only if population mode is active
                     vcf_line.INFO += ";SUPPVEC=" + "".join([str(s) for s in vcf_line.supp_vec.values()])
                     # add merged candidate number if population mode is active

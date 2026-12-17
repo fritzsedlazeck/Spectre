@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name='spectre-cnv',
-    version='0.2.1',
+    version="1.0.0",
     packages=find_packages(),
     url='https://github.com/fritzsedlazeck/Spectre',
     license='MIT',

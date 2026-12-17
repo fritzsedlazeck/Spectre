@@ -2,10 +2,11 @@ import mmap
 import os
 import gzip
 from spectre.util import logger
+from spectre.util.fileUtil import FileUtil
 
 
 class FastaRef:
-    def __init__(self, metadata_args=None, as_dev=False):
+    def __init__(self, genom_info: dict|None=None, metadata_args=None, as_dev=False):
         # logger
         self.logger = logger.setup_log(__name__, as_dev)
         # ... TODO
@@ -16,6 +17,8 @@ class FastaRef:
         self.__cCnt = 0
         self.__aCnt = 0
         self.__tCnt = 0
+        # Genome information
+        self.genome_info = genom_info if genom_info is not None else {}
         # args
         self.metadata_args = metadata_args
         self.output_file = ""
@@ -124,6 +127,13 @@ class FastaRef:
                     if self.__nList.get(chromosome) is None:
                         self.__nList[chromosome] = list()
                     self.__nList[chromosome].append((start, end))
+        # check if the chromosome names in the MDR file match the reference genome
+        if not FileUtil.chromosome_name_matches(ref_seq_chrom_name_list=self.genome_info['chromosomes'], candidate_chrom_name_list=list(self.__nList.keys())):
+            self.logger.warning(f"Reference sequence chromosome names: {self.genome_info['chromosomes']}")
+            self.logger.warning(f"MDR file chromosome names: {list(self.__nList.keys())}")
+            self.logger.error("MDR file chromosome names do not match the reference genome names!")
+            self.logger.error("Make sure the MDR file was generated from the same reference genome as the one provided to Spectre!")
+            exit(1)
         return self.__nList
 
     def load_metadata(self, mdr_file_path: str = "", blacklist_file_path: str="", bin_size: int=1000) -> dict:
@@ -211,6 +221,12 @@ class FastaRef:
                     if str(chrom) not in result:
                         result[str(chrom)] = []
                     result[str(chrom)].append((start, end))
+        if not FileUtil.chromosome_name_matches(ref_seq_chrom_name_list=self.genome_info['chromosomes'], candidate_chrom_name_list=list(result.keys())):
+            self.logger.warning(f"Reference sequence chromosome names: {self.genome_info['chromosomes']}")
+            self.logger.warning(f"Blacklist file chromosome names: {list(result.keys())}")
+            self.logger.error("Blacklist file chromosome names do not match the reference genome names!")
+            self.logger.error("Make sure the blacklist file was generated from the same reference genome as the one provided to Spectre!")
+            exit(1)
         return result
 
     @classmethod

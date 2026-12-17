@@ -26,8 +26,14 @@ class VCFParser(object):
         self.logger.info(f"No index file found - Creating new one at {input_path}.tbi")
         pysam.tabix_index(input_path, preset="vcf", force=True, keep_original=True)
 
+    def __file_exists(self, input_path):
+        if not os.path.isfile(input_path):
+            self.logger.error(f"File not found: {input_path}")
+            exit(1)
+
     def vcf_has_index(self, path) -> str:
         absolute_path = self.__get_absolute_path(path)
+        self.__file_exists(absolute_path)
 
         # check if index file exists
         if not os.path.isfile(absolute_path + ".tbi"):

@@ -1,7 +1,7 @@
 version: '1'
 services:
   spectre:
-    image: spectre:latest
+    image: philippesanio/spectre-cnv:latest
     build:
         context: .
         dockerfile: Dockerfile

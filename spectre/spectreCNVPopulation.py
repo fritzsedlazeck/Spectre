@@ -10,10 +10,13 @@ from spectre.classes.loh_candidate import LoHCandidate
 from spectre.util.outputWriter import VCFOutput
 from spectre.classes.cnv_candidate import CNVCandidate
 
+import tqdm
+import time
+
 
 class SpectrePopulation(object):
     def __init__(self, sample_id, output_dir, genome_info, reciprocal_overlap=0.8, discard_quality_control=False,
-                 as_dev=False):
+                 snfj_only=False, as_dev=False):
 
         self.logger = logger.setup_log(__name__, as_dev)
         self.sample_id = sample_id
@@ -22,10 +25,15 @@ class SpectrePopulation(object):
         self.raw_candidates = {}  # Holds all raw CNVs calls before any filtering was applied by Spectre
         self.cnv_call_list = {}  # Holds resulting cNV calls.
         self.cnv_merged_call_list = {}  # Holds merged CNV calls
+        self.samples_used_as_support = set() # Holds all ids which have been used as support
         self.genome_info = genome_info
         self.bin_size = 0  # binsize of all samples
         self.reciprocal_overlap = reciprocal_overlap  # the minimum position overlap to be considered a support CNV call
         self.discard_quality_control = discard_quality_control  # if True, all CNVs that do not pass the quality
+        self.snvj_only = snfj_only  # if True, only SNFJ calls will be used
+        # Command
+        self.spectre_command = ""
+        self.spectre_version = ""
         # control will be considered for the lookup
         self.as_dev = as_dev  # TODO get outside propagation
 
@@ -114,6 +122,11 @@ class SpectrePopulation(object):
                         new_candidate.__setattr__(candidate_key, candidate_value)
                         new_candidate.__setattr__('sample_origin', filename)  # update source to filename
                         pass
+                # If the population mode is run in snvj_only mode, only the CNVs that are supported by SNVJs will be used
+                if self.snvj_only:
+                    # Checking if the candidate is supported by SNVJs --> No supporting SNVJ = skip candidate
+                    if not new_candidate.sv_support:
+                        continue
                 result[chrom].append(new_candidate)
         return result
 
@@ -258,8 +271,10 @@ class SpectrePopulation(object):
         :return: dictionary of CNVs which are supported by other CNVs
         """
         # 1) get names of all  samples from the candidates and generate a sorted dictionary
-        sample_dict = dict(sorted(candidates.items()))
-        total_sample_len = len(sample_dict.keys())
+        self.logger.debug("[PRE] Starting candidate sorting")
+        #sample_dict = dict(sorted(candidates.items()))
+        sample_names_sorted = sorted(candidates.keys())
+        #total_sample_len = len(sample_dict.keys())
         # 1.2) create a cnv_call_list and initialize it with all the chromosomes as keys and an empty set as value
         cnv_call_list = dict([(chrom, set()) for chrom in self.genome_info["chromosomes"]])
         # 2) walk through all samples
@@ -267,18 +282,32 @@ class SpectrePopulation(object):
             self.logger.info(f"Searching for supporting CNVs in chromosome: {chrom}")
             # 3) walk through all chromosomes
             sample1_cnt = 0
-            for sample_origin_name, sample_candidates in sample_dict.items():
+            #for sample_origin_name, sample_candidates in sample_dict.items():
+            for sample_origin_name in sample_names_sorted:
+                sample_candidates = candidates[sample_origin_name]
                 # 4) walk through all candidates
                 if chrom not in sample_candidates.keys():
                     continue
                 for candidate1 in sample_candidates[chrom]:
                     # 5) walk through all samples
+                    if len(candidate1.filter) > 0:
+                        continue
                     sample2_cnt = 0
-                    for sample_origin2_name, sample_candidates2 in sample_dict.items():
+                    if candidate1.supporting_cnv != "":
+                        # If the candidate1 is already used as support for another candidate, skip it
+                        self.logger.debug(f"Candidate {candidate1.id} is already used as support for another candidate.")
+                        continue
+                    #for sample_origin2_name, sample_candidates2 in sample_dict.items():
+                    for sample_origin2_name in sample_names_sorted:
+                        sample_candidates2 = candidates[sample_origin2_name]
+                        if chrom not in sample_candidates2.keys():
+                            continue
                         # self.logger.info(
                         #     f"Checking {sample_origin_name}:{sample1_cnt + 1}/{total_sample_len} vs. {sample_origin2_name}:{sample2_cnt + 1}/{total_sample_len}")
                         # 6) walk through all candidates
                         for candidate2 in sample_candidates2[chrom]:
+                            if len(candidate2.filter) > 0:
+                                continue
                             # 6.1) check if the same sample id
                             if candidate1.id == candidate2.id:
                                 continue
@@ -290,10 +319,18 @@ class SpectrePopulation(object):
                                 continue
                             # 6.4) check if the candidates are overlapping
                             if self.candidate_overlapping_reciprocal(candidate1, candidate2, self.reciprocal_overlap):
+                                candidate1.sv_support = True
+                                candidate2.sv_support = True
                                 # 7) Add to candidate1 at sample_origin2_name the candidate2
                                 candidate1.support_cnv_calls[sample_origin2_name].add(candidate2)
                                 # 8) Add candidate1 to the cnv_call_list
                                 cnv_call_list[chrom].add(candidate1)
+                                # 9) Add candidates to the list which holds all used candidates
+                                self.samples_used_as_support.add(candidate1.id)
+                                self.samples_used_as_support.add(candidate2.id)
+                                # 10) Add to candidate2 that it is a support of another candidate
+                                candidate2.supporting_cnv = candidate1.id
+
                         sample2_cnt += 1
                 sample1_cnt += 1
         pass
@@ -476,11 +513,16 @@ class SpectrePopulation(object):
         :param candidates_dict: dictionary of candidates
         :return: dictionary of candidates with initialized support CNV calls
         """
-        sample_dict = dict(sorted(candidates_dict.items()))
-        for sample_origin, sample_candidates in candidates_dict.items():
+        self.logger.debug(f"Initializing support CNV calls")
+        #sample_dict = dict(sorted(candidates_dict.items()))
+        sample_names = candidates_dict.keys()
+        self.logger.debug("Adding sample dictionary for initializing support CNV calls. Initializing now...")
+        #for sample_origin, sample_candidates in candidates_dict.items():
+        for sample_origin in tqdm.tqdm(sample_names):
+            sample_candidates = candidates_dict[sample_origin]
             for chrom, candidates in sample_candidates.items():
                 for candidate in candidates:
-                    candidate.support_cnv_calls = dict([(key, set()) for key in sample_dict.keys()])
+                    candidate.support_cnv_calls = dict([(key, set()) for key in sample_names])
         return candidates_dict
 
     def add_merged_candidates_to_support_list(self) -> None:
@@ -498,7 +540,15 @@ class SpectrePopulation(object):
                 # Candidate was not found in the list and will be added
                 if candidate not in self.cnv_call_list[candidate.chromosome]:
                     self.cnv_call_list[candidate.chromosome].add(candidate)
+                    # Add to used candidates list
+                    self.samples_used_as_support.add(candidate.id)
+                    # add all supporting CNVs to the used candidates list
+                    for sample_origin, supporting_candidates in candidate.support_cnv_calls.items():
+                        for supporting_cnv in supporting_candidates:
+                            # add to used candidates list
+                            self.samples_used_as_support.add(supporting_cnv.id)
                     continue
+
                 # Found the same candidate in the list
                 # add the supporting CNVs to the candidate
                 for supporting_cnv in self.cnv_call_list[candidate.chromosome]:
@@ -507,6 +557,19 @@ class SpectrePopulation(object):
                             supporting_cnv.support_cnv_calls[sample_origin] |= supporting_candidates
                             pass
 
+    def add_cnv_candidates_which_are_not_in_the_support_list(self) -> None:
+        """
+        Adding all CNV candidates which are not flagged with their ID in the used candidates list. All candidates are
+        checked if they are listed in the self.samples_used_as_support list. If not, the candidate is added to the
+        self.cnv_call_list. Otherwise, the candidate is ignored.
+        """
+        for sample_origin, candidates in self.final_candidates.items():
+            for chrom, candidate_list in candidates.items():
+                for candidate in candidate_list:
+                    if candidate.id not in self.samples_used_as_support:
+                        if candidate.chromosome not in self.cnv_call_list.keys():
+                            self.cnv_call_list[candidate.chromosome] = []
+                        self.cnv_call_list[candidate.chromosome].add(candidate)
 
 
     def call_cnv(self) -> None:
@@ -516,14 +579,16 @@ class SpectrePopulation(object):
         """
         # Initialize support CNV calls
         self.final_candidates = self.initialize_support_cnv_calls(self.final_candidates)
-        self.logger.info("Merge similar variants together.")
-        self.apply_similarity_merge()
+        #self.logger.info("Merge similar variants together.")
+        #self.apply_similarity_merge()
         self.logger.info(f"Starting population mode with samples: {', '.join(list(self.final_candidates.keys()))}")
         # generating union table of final overlaps
         # self.call_cnv_final_candidates()
         self.cnv_call_list = self.search_for_supporting_candidates(self.final_candidates)
         # Add merged candidates to the support list
         self.add_merged_candidates_to_support_list()
+        # Add all refined cnv candidates which were not flagged as a supporting cnv candidate
+        self.add_cnv_candidates_which_are_not_in_the_support_list()
 
         if self.discard_quality_control:
             self.logger.info("Quality control is disabled. Searching also in raw CNVs for supporting CNVs.")
@@ -533,6 +598,8 @@ class SpectrePopulation(object):
         output_file = f"{self.output_dir}/population_mode_{self.sample_id}.vcf.gz"
         self.logger.info(f"Writing population VCF @: {output_file}")
         vcf_output = VCFOutput(output_file=output_file, genome_info=self.genome_info)
+        vcf_output.spectre_command = self.spectre_command
+        vcf_output.spectre_version = self.spectre_version
         vcf_output.make_vcf(
             chromosome_list=self.cnv_call_list.keys(), cnv_candidate_list=self.cnv_call_list,
             sample_id=self.final_candidates.keys(), population_sample_ids=list(self.final_candidates.keys()))

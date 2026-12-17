@@ -17,7 +17,7 @@ class CNV_ID(object):
     def n_id_generator(cls, existing_ids, n=1, size=8, chars=string.ascii_uppercase + string.digits):
         """
         Generates n amounts of unique ids with given size
-        :param n: amount of new unique ids
+        :param n: amount_percent of new unique ids
         :param existing_ids: list of already existing ids
         :param size:  sie of the ID
         :param chars: vocabulary (default only upper case chars)

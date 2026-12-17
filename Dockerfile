@@ -1,12 +1,12 @@
-FROM python:3.11.4-slim-buster
+FROM python:3.13.18-slim-trixie
 
 # Metadata
-LABEL VERSION="0.2.0.alpha"
+LABEL VERSION="1.0.0"
 LABEL NAME="Spectre:${VERSION}"
 LABEL AUTHOR="Philippe Sanio"
 
-
-
+# Copy MDR and blacklist files
+COPY data/ /data/
 # Path: /app
 WORKDIR /app/Spectre
 

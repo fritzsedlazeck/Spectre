@@ -19,10 +19,13 @@ class CNVCandidate(object):
         self.median_raw_cov = np.nan
         self.size_kb = np.nan
         self.is_init = False
-        self.filter = "."
+        self.filter = set()
         self.quality = "."
+        # Thresholding
+        self.dynamic_threshold = 2.0
         # logging
         self.id = ""
+        self.rejection_reason = ""
         #
         self.het_score = float()  # makes sense from 0-1
         self.statistics = {}
@@ -31,8 +34,22 @@ class CNVCandidate(object):
         self.merged_sample_references = set()
         # SV support from SNFJ data
         self.sv_support = False
+        self.closest_start_breakpoint = "."
+        self.closest_end_breakpoint = "."
+        self.supporting_cnv = ""
         # superseded by this candidate
         self.merged_sample = False  # if this candidate is a merged candidate and has been superseded by another CNV
+        self.merge_round = [] # holds information when merging occurred ... last entry is the final round where merging
+                              # onto this sample occurred
+        self.snv_mafs = []
+        self.snv_lookup_region = ("",0,0)  # (chromosome, start, end) - used to lookup SNVs in the region of this CNV candidate
+        self.snv_filtered = False  # indicates if SNV file has been used to filter this CNV candidate
+        self.has_been_trimmed = False # Indicates if the CNV candidate has been trimmed (potential overmerged)
+
+        self.has_been_split_off = False # Indicates if the CNV candidate has been split off (potential overmerged)
+        self.split_off_from_id = ""  # ID from where the CNV has been split off
+        self.split_cnt = 0  # number of times this CNV has been split off
+        self.has_split_off_cnt = 0  # number of CNVs that have been split off from this CNV
 
     def push_candidates(self, chromosome, cnv_pos_cand_list, cnv_cov_cand_list, cnv_type):
         self.chromosome = chromosome
@@ -87,6 +104,24 @@ class CNVCandidate(object):
         else:
             self.gt = "./."
 
+    def get_bi_allelic_freq_from_gt(self) -> tuple:
+        """
+        Calculate bi-allelic frequency from self.gt string. Following the / convention of 0/1, 1/0, 0/0, 1/1.
+        return: (REF_FREQ, ALT_FREQ)
+        """
+        alleles = self.gt.split('/')
+        ref_cnt, alt_cnt = alleles.count('0'), alleles.count('1')
+        total_alleles = ref_cnt + alt_cnt
+
+        # No GT detected
+        if total_alleles == 0:
+            return 0.0, 0.0
+
+        ref_freq = ref_cnt / total_alleles
+        alt_freq = alt_cnt / total_alleles
+
+        return ref_freq, alt_freq
+
     def median_coverage_candidates_merged(self):
         if len(self.cov) > 0:
             self.median_cov_norm = np.nanmedian(self.cov)
@@ -105,6 +140,11 @@ class CNVCandidate(object):
         # copy number state is given by integer type conversion of the float value median coverage, e.g. 1.51-> 1
         return [int(round(median_candidates_coverage, 0)), median_candidates_coverage]
 
+    def set_final_cn_status(self):
+        possible_cn = np.nanmean(self.cov)
+        self.rejection_reason += f"CNV eval adjusting CN status from {self.cn_status} to {round(possible_cn, 0)}; "
+        self.cn_status = round(possible_cn, 0)
+
     def get_number_of_merged_samples(self) -> int:
         x = 0
         # count number of samples in self.support_cnv_calls which have True as a value for merged_sample
@@ -113,6 +153,28 @@ class CNVCandidate(object):
                 if cnv.merged_sample:
                     x += 1
         return x
+
+    def trim_cnv(self, new_start_position, new_end_position):
+        """
+        Trim the CNV candidate to the new start and end position
+        :param new_start_position: new start position
+        :param new_end_position: new end position
+        :return:
+        """
+        self.has_been_trimmed = True
+        self.start = new_start_position
+        self.end = new_end_position
+        self.size = self.end - self.start
+        self.size_kb = int((self.end - self.start) / self.bin_size)
+        self.cov = [x for i, x in enumerate(self.cov) if new_start_position <= self.pos[i] <= new_end_position]
+        self.pos = [x for x in self.pos if new_start_position <= x <= new_end_position]
+        # Update the median coverage
+        # self.median_cov_norm = np.nanmedian(self.cov)
+        [self.cn_status, self.median_cov_norm] = self.set_copy_number_status(self.cov)
+
+        self.set_gt()
+
+
 
     # functions required to use this object as a key in a dictionary
     def __hash__(self):

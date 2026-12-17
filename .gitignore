@@ -58,3 +58,5 @@ deploy_baylor.sh
 deployScriptsBaylor.sh
 .rsync-ignore
 resultadoRsync.txt
+
+.DS_Store
