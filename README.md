@@ -43,6 +43,10 @@ Setup a conda environment for Spectre (copy and paste the following commands)
 conda create -n spectre python=3.13.18 pysam==0.24.1 numpy==2.5.5 pandas==3.1.2 matplotlib==3.11.2 scipy==1.18.1 tqdm==4.70.1 polars==2.2.0 pyarrow==23.0.1
 conda activate spectre
 ```
+Next run in spectere directory:
+```bash
+pip install .   
+```
 Alternatively, you can use pip for installing the packages stored in the requirements txt
 
 ```bash
@@ -108,6 +112,8 @@ spectre RemoveNs \
   --reference reference.fasta.gz \
   --output-dir output_directory_path/
 ```
+Later when running spectre use the created DMR file `name_of_metadata_file.mdr` with the `--metadata` i.e., `--metadata /path/to/name_of_metadata_file.mdr`   
+
 ### Blacklists
 The blacklist is a supplementary file to the MDR file. It contains regions which should be ignored by Spectre.
 Those regions are based on gap data from USCS. 
